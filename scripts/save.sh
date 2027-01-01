@@ -96,6 +96,11 @@ toggle_window_zoom() {
 
 _save_command_strategy_file() {
 	local save_command_strategy="$(get_tmux_option "$save_command_strategy_option" "$default_save_command_strategy")"
+	local expanded_strategy="${save_command_strategy/#\~/$HOME}"
+	if [ -x "$expanded_strategy" ]; then
+		echo "$expanded_strategy"
+		return
+	fi
 	local strategy_file="$CURRENT_DIR/../save_command_strategies/${save_command_strategy}.sh"
 	local default_strategy_file="$CURRENT_DIR/../save_command_strategies/${default_save_command_strategy}.sh"
 	if [ -e "$strategy_file" ]; then # strategy file exists?
@@ -108,8 +113,8 @@ _save_command_strategy_file() {
 pane_full_command() {
 	local pane_pid="$1"
 	local strategy_file="$(_save_command_strategy_file)"
-	# execute strategy script to get pane full command
-	$strategy_file "$pane_pid"
+	# execute strategy script to get pane full command (single line only)
+	"$strategy_file" "$pane_pid" | head -n 1
 }
 
 number_nonempty_lines_on_screen() {
@@ -189,25 +194,25 @@ fetch_and_dump_grouped_sessions(){
 dump_panes() {
 	local full_command
 	dump_panes_raw |
-		while IFS=$d read line_type session_name window_number window_active window_flags pane_index pane_title dir pane_active pane_command pane_pid history_size; do
+		while IFS=$d read -r line_type session_name window_number window_active window_flags pane_index pane_title dir pane_active pane_command pane_pid history_size; do
 			# not saving panes from grouped sessions
 			if is_session_grouped "$session_name"; then
 				continue
 			fi
-			full_command="$(pane_full_command $pane_pid)"
-			dir=$(echo $dir | sed 's/ /\\ /') # escape all spaces in directory path
+			full_command="$(pane_full_command "$pane_pid")"
+			dir=$(printf '%s' "$dir" | sed 's/ /\\ /g') # escape all spaces in directory path
 			echo "${line_type}${d}${session_name}${d}${window_number}${d}${window_active}${d}${window_flags}${d}${pane_index}${d}${pane_title}${d}${dir}${d}${pane_active}${d}${pane_command}${d}:${full_command}"
 		done
 }
 
 dump_windows() {
 	dump_windows_raw |
-		while IFS=$d read line_type session_name window_index window_name window_active window_flags window_layout; do
+		while IFS=$d read -r line_type session_name window_index window_name window_active window_flags window_layout; do
 			# not saving windows from grouped sessions
 			if is_session_grouped "$session_name"; then
 				continue
 			fi
-			automatic_rename="$(tmux show-window-options -vt "${session_name}:${window_index}" automatic-rename)"
+			automatic_rename="$(tmux show-window-options -vt "=${session_name}:${window_index}" automatic-rename)"
 			# If the option was unset, use ":" as a placeholder.
 			[ -z "${automatic_rename}" ] && automatic_rename=":"
 			echo "${line_type}${d}${session_name}${d}${window_index}${d}${window_name}${d}${window_active}${d}${window_flags}${d}${window_layout}${d}${automatic_rename}"
@@ -238,16 +243,25 @@ remove_old_backups() {
 save_all() {
 	local resurrect_file_path="$(resurrect_file_path)"
 	local last_resurrect_file="$(last_resurrect_file)"
+	local staging_file="${resurrect_file_path}.tmp.$$"
+	local last_tmp="${last_resurrect_file}.tmp.$$"
 	mkdir -p "$(resurrect_dir)"
-	fetch_and_dump_grouped_sessions > "$resurrect_file_path"
-	dump_panes   >> "$resurrect_file_path"
-	dump_windows >> "$resurrect_file_path"
-	dump_state   >> "$resurrect_file_path"
-	execute_hook "post-save-layout" "$resurrect_file_path"
-	if files_differ "$resurrect_file_path" "$last_resurrect_file"; then
-		ln -fs "$(basename "$resurrect_file_path")" "$last_resurrect_file"
+	TMUX_RESURRECT_SAVE_CACHE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/tmux-resurrect-cache-XXXXXX")"
+	export TMUX_RESURRECT_SAVE_CACHE_DIR
+	trap 'rm -rf "$TMUX_RESURRECT_SAVE_CACHE_DIR" "$staging_file" "$last_tmp"' EXIT
+	fetch_and_dump_grouped_sessions > "$staging_file"
+	dump_panes   >> "$staging_file"
+	dump_windows >> "$staging_file"
+	dump_state   >> "$staging_file"
+	execute_hook "post-save-layout" "$staging_file"
+	if [ ! -e "$last_resurrect_file" ] || files_differ "$staging_file" "$last_resurrect_file"; then
+		if [ -e "$resurrect_file_path" ]; then
+			resurrect_file_path="${resurrect_file_path%.${RESURRECT_FILE_EXTENSION}}_$$.${RESURRECT_FILE_EXTENSION}"
+		fi
+		mv -f "$staging_file" "$resurrect_file_path"
+		ln -s "$(basename "$resurrect_file_path")" "$last_tmp" && mv -f "$last_tmp" "$last_resurrect_file"
 	else
-		rm "$resurrect_file_path"
+		rm -f "$staging_file"
 	fi
 	if capture_pane_contents_option_on; then
 		mkdir -p "$(pane_contents_dir "save")"
@@ -257,6 +271,7 @@ save_all() {
 	fi
 	remove_old_backups
 	execute_hook "post-save-all"
+	rm -rf "$TMUX_RESURRECT_SAVE_CACHE_DIR"
 }
 
 show_output() {

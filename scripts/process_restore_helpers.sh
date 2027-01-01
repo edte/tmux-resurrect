@@ -15,7 +15,7 @@ restore_pane_process() {
 	local dir="$5"
 	local command
 	if _process_should_be_restored "$pane_full_command" "$session_name" "$window_number" "$pane_index"; then
-		tmux switch-client -t "${session_name}:${window_number}"
+		tmux switch-client -t "=${session_name}:${window_number}"
 		tmux select-pane -t "$pane_index"
 
 		local inline_strategy="$(_get_inline_strategy "$pane_full_command")" # might not be defined
@@ -35,7 +35,7 @@ restore_pane_process() {
 			# just invoke the raw command
 			command="$pane_full_command"
 		fi
-		tmux send-keys -t "${session_name}:${window_number}.${pane_index}" "$command" "C-m"
+		tmux send-keys -t "=${session_name}:${window_number}.${pane_index}" "$command" "C-m"
 	fi
 }
 
@@ -96,8 +96,10 @@ _proc_matches_full_command() {
 			return 0
 		fi
 	else
-		# regex matching the command makes sure process is a "word"
-		if [[ "$pane_full_command" =~ (^${match} ) ]] || [[ "$pane_full_command" =~ (^${match}$) ]]; then
+		local first_word="${pane_full_command%% *}"
+		local base_cmd="${first_word##*/}"
+		# regex matching the command makes sure process is a "word" (or basename of executable path)
+		if [ "$first_word" = "$match" ] || [ "$base_cmd" = "$match" ]; then
 			return 0
 		fi
 	fi
@@ -187,7 +189,8 @@ _get_command_strategy() {
 }
 
 _just_command() {
-	echo "$1" | cut -d' ' -f1
+	local first_word="${1%% *}"
+	printf '%s\n' "${first_word##*/}"
 }
 
 _get_strategy_file() {
